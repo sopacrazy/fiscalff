@@ -1,228 +1,600 @@
-import React, { useState } from 'react';
-import { Calendar, Search, Download, AlertCircle, FileWarning, ArrowRight } from 'lucide-react';
-import { PendenciaFiscal } from '../tipos';
+import React, { useState, useCallback, useMemo, useEffect } from "react";
+import {
+  FileText,
+  Search,
+  Download,
+  Loader2,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
+  Store,
+  Building,
+} from "lucide-react";
 
-// Gerador de dados fictícios para consulta
-const gerarDadosFicticios = (dataInicio: string, dataFim: string): PendenciaFiscal[] => {
-  const inicio = new Date(dataInicio);
-  const fim = new Date(dataFim);
-  const diferencaTempo = Math.abs(fim.getTime() - inicio.getTime());
-  const diferencaDias = Math.ceil(diferencaTempo / (1000 * 60 * 60 * 24)); 
-  
-  // Lógica para determinar quantidade de itens
-  const contagemMock = Math.min(Math.max(Math.floor(diferencaDias / 2) + 2, 3), 20);
-  
-  const pendencias: PendenciaFiscal[] = [];
-  
-  for (let i = 0; i < contagemMock; i++) {
-    const tempoAleatorio = inicio.getTime() + Math.random() * (fim.getTime() - inicio.getTime());
-    const dataAleatoria = new Date(tempoAleatorio).toISOString().split('T')[0];
+export interface PendenciaFiscal {
+  id: string;
+  data: string;
+  cliente: string;
+  vendedor: string;
+  local: string;
+  valor: number;
+  descricao: string;
+  status: string;
+  clienteCod: string;
+  condicaoCod: string;
+  condicaoDesc: string;
+}
 
-    pendencias.push({
-      id: `VND-${dataAleatoria.replace(/-/g, '')}-${1000 + i}`,
-      data: dataAleatoria,
-      cliente: `Cliente Exemplo ${String.fromCharCode(65 + (i % 26))}`,
-      valor: Math.floor(Math.random() * 5000) + 150,
-      descricao: 'Venda de Mercadorias Variadas',
-      status: Math.random() > 0.6 ? 'Sem Nota' : 'Erro Emissão'
-    });
-  }
+const baixarCSV = (dados: any[], nomeArquivo: string) => {
+  if (!dados.length) return;
+  const dadosParaCSV = dados.map((d) => ({
+    Filial: d.Filial,
+    "ID Pedido": d["ID Pedido"],
+    Data: d.Data,
+    Local: d.Local,
+    "Cod Cliente": d["Cod Cliente"],
+    Cliente: d.Cliente,
+    "Cod Cond Pagto": d["Cod Cond Pagto"],
+    "Desc Cond Pagto": d["Desc Cond Pagto"],
+    Vendedor: d.Vendedor,
+    Valor: d.Valor,
+  }));
 
-  // Ordenar por data decrescente
-  return pendencias.sort((a, b) => new Date(b.data).getTime() - new Date(a.data).getTime());
+  const header = Object.keys(dadosParaCSV[0]).join(";");
+  const body = dadosParaCSV
+    .map((row) =>
+      Object.values(row)
+        .map((val) => `"${String(val).replace(/"/g, '""')}"`)
+        .join(";")
+    )
+    .join("\n");
+  const csvContent = "\uFEFF" + header + "\n" + body;
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", `${nomeArquivo}.csv`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 };
 
-export const ConsultaVendas: React.FC = () => {
-  const [dataInicio, setDataInicio] = useState<string>('');
-  const [dataFim, setDataFim] = useState<string>('');
-  const [resultados, setResultados] = useState<PendenciaFiscal[]>([]);
-  const [buscou, setBuscou] = useState(false);
+const API_BASE_URL = "http://192.168.3.8:4001/api";
+
+interface ItemPedido {
+  pedidoId: string;
+  clienteCod: string;
+  data: string;
+  codpro: string;
+  produtoNome: string;
+  quantidade: number;
+  precoUnitario: number;
+  valorTotal: number;
+  um: string;
+}
+
+interface Props {
+  filial: string;
+}
+
+const obterDataAtual = () => {
+  const d = new Date();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${month}-${day}`;
+};
+
+const obterDataInicialPadrao = () => {
+  const d = new Date();
+  d.setDate(d.getDate() - 30);
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${month}-${day}`;
+};
+
+export const ConsultaVendas: React.FC<Props> = ({ filial }) => {
+  const [dataInicio, setDataInicio] = useState(obterDataInicialPadrao());
+  const [dataFim, setDataFim] = useState(obterDataAtual());
+  const [localSelecionado, setLocalSelecionado] = useState<
+    "" | "CEASA" | "DIST"
+  >("");
+  const LIMITE_POR_PAGINA = 100;
+  const [paginaAtual, setPaginaAtual] = useState(1);
+  const [totalRegistros, setTotalRegistros] = useState(0);
+  const [pendencias, setPendencias] = useState<PendenciaFiscal[]>([]);
   const [carregando, setCarregando] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  const [buscou, setBuscou] = useState(false);
+  const [modalAberto, setModalAberto] = useState(false);
+  const [itensPedido, setItensPedido] = useState<ItemPedido[]>([]);
+  const [pedidoSelecionado, setPedidoSelecionado] =
+    useState<PendenciaFiscal | null>(null);
+  const [carregandoItens, setCarregandoItens] = useState(false);
 
-  const realizarBusca = () => {
-    if (!dataInicio || !dataFim) return;
+  useEffect(() => {
+    setPendencias([]);
+    setTotalRegistros(0);
+    setBuscou(false);
+    setErro(null);
+  }, [filial]);
 
-    if (new Date(dataInicio) > new Date(dataFim)) {
-        alert("A data inicial não pode ser maior que a data final.");
-        return;
-    }
+  const totalPaginas = useMemo(() => {
+    return Math.ceil(totalRegistros / LIMITE_POR_PAGINA);
+  }, [totalRegistros]);
 
-    setCarregando(true);
-    setResultados([]); 
-    
-    // Simular atraso de rede
-    setTimeout(() => {
-      const dados = gerarDadosFicticios(dataInicio, dataFim);
-      setResultados(dados);
-      setBuscou(true);
-      setCarregando(false);
-    }, 800);
+  const buscarDados = useCallback(
+    async (page: number) => {
+      setCarregando(true);
+      setErro(null);
+      try {
+        const response = await fetch(`${API_BASE_URL}/consulta/pendencias`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dataInicio,
+            dataFim,
+            local: localSelecionado,
+            page,
+            limit: LIMITE_POR_PAGINA,
+            filial,
+          }),
+        });
+        if (!response.ok) throw new Error("Erro na requisição");
+        const resultado = await response.json();
+        setPendencias(resultado.dados);
+        setTotalRegistros(resultado.totalRegistros);
+        setPaginaAtual(page);
+        setBuscou(true);
+      } catch (err) {
+        setErro("Não foi possível carregar as vendas. Verifique a conexão.");
+        setPendencias([]);
+        setTotalRegistros(0);
+      } finally {
+        setCarregando(false);
+      }
+    },
+    [dataInicio, dataFim, localSelecionado, filial]
+  );
+
+  const buscarItensPedido = useCallback(
+    async (pedidoId: string) => {
+      setCarregandoItens(true);
+      setItensPedido([]);
+      const url = `${API_BASE_URL}/consulta/itens-pedido/${pedidoId}?filial=${filial}`;
+      try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`Erro ${response.status}`);
+        const data: ItemPedido[] = await response.json();
+        setItensPedido(data);
+      } catch (error) {
+        console.error("Erro ao buscar itens:", error);
+        setItensPedido([]);
+      } finally {
+        setCarregandoItens(false);
+      }
+    },
+    [filial]
+  );
+
+  const handleVerDetalhes = (pedido: PendenciaFiscal) => {
+    setPedidoSelecionado(pedido);
+    setModalAberto(true);
+    buscarItensPedido(pedido.id);
   };
 
+  const handleBuscar = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    buscarDados(1);
+  };
+
+  const handleExportar = async () => {
+    if (totalRegistros === 0) return;
+    setCarregando(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/consulta/pendencias`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataInicio,
+          dataFim,
+          local: localSelecionado,
+          page: 1,
+          limit: totalRegistros,
+          filial,
+        }),
+      });
+      const resultado = await response.json();
+      const dadosParaExportar = resultado.dados.map((d: PendenciaFiscal) => ({
+        Filial: filial,
+        "ID Pedido": d.id,
+        Data: d.data,
+        Local: d.local,
+        "Cod Cliente": d.clienteCod,
+        Cliente: d.cliente,
+        "Cod Cond Pagto": d.condicaoCod,
+        "Desc Cond Pagto": d.condicaoDesc,
+        Vendedor: d.vendedor,
+        Valor: d.valor,
+      }));
+      baixarCSV(
+        dadosParaExportar,
+        `Relatorio_Pendencias_F${filial}_${dataInicio}`
+      );
+    } catch (err) {
+      alert("Erro ao exportar dados.");
+    } finally {
+      setCarregando(false);
+    }
+  };
+
+  const irParaPagina = (page: number) => {
+    if (page >= 1 && page <= totalPaginas) {
+      buscarDados(page);
+    }
+  };
+
+  const handleLocalToggle = (local: "CEASA" | "DIST") => {
+    setLocalSelecionado((prev) => (prev === local ? "" : local));
+  };
+
+  const getButtonClass = (
+    local: "CEASA" | "DIST"
+  ) => `flex items-center justify-center px-4 py-2 rounded-lg font-semibold shadow-sm transition-all text-sm h-full
+    ${
+      localSelecionado === local
+        ? "bg-emerald-600 text-white hover:bg-emerald-700"
+        : "bg-white text-slate-700 hover:bg-slate-50 border border-slate-300"
+    } disabled:opacity-50`;
+
   return (
-    <div className="max-w-7xl mx-auto space-y-6 animate-fade-in">
-      
-      {/* Cabeçalho */}
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900">Consultar Pendências por Período</h1>
-        <p className="text-slate-500 mt-1">
-          Busque no banco de dados todas as vendas registradas que não possuem documento fiscal vinculado dentro de um intervalo de datas.
+    <div className="max-w-7xl mx-auto space-y-8 animate-fade-in">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900 flex items-center">
+          <FileText className="w-6 h-6 inline mr-2 text-emerald-600" />
+          Consulta Detalhada de Pendências
+        </h1>
+        <p className="text-slate-500 mt-1 flex items-center gap-2">
+          Filtre os pedidos sem nota fiscal (SZ4140) -
+          <span className="font-bold text-slate-700 bg-slate-100 px-2 rounded">
+            Filial {filial}
+          </span>
         </p>
       </div>
-
-      {/* Cartão de Filtro */}
-      <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
-        <div className="flex flex-col lg:flex-row items-end gap-4">
-          
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full lg:w-auto flex-1">
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-slate-700 flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-emerald-500" />
-                Data Inicial
-              </label>
-              <input
-                type="date"
-                value={dataInicio}
-                onChange={(e) => setDataInicio(e.target.value)}
-                className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-none transition-all text-slate-700"
-              />
-            </div>
-            
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-slate-700 flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-emerald-500" />
-                Data Final
-              </label>
-              <input
-                type="date"
-                value={dataFim}
-                onChange={(e) => setDataFim(e.target.value)}
-                min={dataInicio}
-                className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-none transition-all text-slate-700"
-              />
-            </div>
+      <form
+        onSubmit={handleBuscar}
+        className="bg-white p-6 rounded-xl shadow-md border border-slate-200"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+          <div className="md:col-span-3">
+            <label
+              htmlFor="dataInicio"
+              className="block text-sm font-medium text-slate-700 mb-1"
+            >
+              Data Início
+            </label>
+            <input
+              type="date"
+              id="dataInicio"
+              value={dataInicio}
+              onChange={(e) => setDataInicio(e.target.value)}
+              className="w-full border border-slate-300 rounded-lg p-2.5 text-slate-700 focus:ring-emerald-500 focus:border-emerald-500 transition-colors"
+              required
+            />
           </div>
-
-          <button
-            onClick={realizarBusca}
-            disabled={!dataInicio || !dataFim || carregando}
-            className={`w-full lg:w-auto px-6 py-2.5 rounded-lg font-medium text-white flex items-center justify-center gap-2 shadow-sm transition-all whitespace-nowrap ${
-              !dataInicio || !dataFim || carregando
-                ? 'bg-slate-300 cursor-not-allowed'
-                : 'bg-emerald-600 hover:bg-emerald-700 hover:shadow-md'
-            }`}
-          >
-            {carregando ? (
-              <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-            ) : (
-              <Search className="w-5 h-5" />
-            )}
-            Consultar Registros
-          </button>
-        </div>
-      </div>
-
-      {/* Resultados */}
-      {buscou && (
-        <div className="space-y-4 animate-slide-up">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-slate-800 flex items-center gap-2">
-              Resultados Encontrados
-              <span className="bg-slate-100 text-slate-600 text-xs px-2.5 py-0.5 rounded-full border border-slate-200">
-                {resultados.length} registros
-              </span>
-            </h2>
-            {resultados.length > 0 && (
-              <button className="text-sm text-emerald-600 font-medium hover:text-emerald-800 flex items-center gap-1 bg-emerald-50 px-3 py-1.5 rounded-lg transition-colors">
-                <Download className="w-4 h-4" /> Exportar Relatório
+          <div className="md:col-span-3">
+            <label
+              htmlFor="dataFim"
+              className="block text-sm font-medium text-slate-700 mb-1"
+            >
+              Data Fim
+            </label>
+            <input
+              type="date"
+              id="dataFim"
+              value={dataFim}
+              onChange={(e) => setDataFim(e.target.value)}
+              className="w-full border border-slate-300 rounded-lg p-2.5 text-slate-700 focus:ring-emerald-500 focus:border-emerald-500 transition-colors"
+              required
+            />
+          </div>
+          <div className="md:col-span-2">
+            <button
+              type="submit"
+              disabled={carregando}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2.5 rounded-lg font-medium shadow-sm transition-all flex items-center justify-center gap-2 disabled:bg-slate-400 h-[42px]"
+            >
+              {carregando ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Search className="w-4 h-4" />
+              )}
+              {carregando ? "..." : "Buscar"}
+            </button>
+          </div>
+          <div className="md:col-span-4 mt-0 pt-0">
+            <h3 className="text-sm font-medium text-slate-700 mb-1 flex items-center gap-2">
+              <Store className="w-4 h-4 text-emerald-600" />
+              Local:
+            </h3>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => handleLocalToggle("CEASA")}
+                disabled={carregando}
+                className={getButtonClass("CEASA")}
+              >
+                <Building className="w-4 h-4 mr-1" />
+                Ceasa
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => handleLocalToggle("DIST")}
+                disabled={carregando}
+                className={getButtonClass("DIST")}
+              >
+                <Building className="w-4 h-4 mr-1" />
+                Distribuidora
+              </button>
+              {localSelecionado !== "" && (
+                <button
+                  type="button"
+                  onClick={() => setLocalSelecionado("")}
+                  disabled={carregando}
+                  className="flex items-center justify-center px-3 py-2 rounded-lg font-semibold shadow-sm transition-all text-xs bg-slate-100 text-slate-500 hover:bg-slate-200 border border-slate-300"
+                >
+                  Limpar
+                </button>
+              )}
+            </div>
           </div>
-
-          <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm text-slate-600">
-                <thead className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-700 uppercase tracking-wider text-xs">
+        </div>
+      </form>
+      {buscou && (
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+          {erro && (
+            <div className="p-4 bg-red-100 text-red-800 border-l-4 border-red-500">
+              <p className="font-medium">{erro}</p>
+            </div>
+          )}
+          {!erro && !carregando && totalRegistros > 0 && (
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <h3 className="font-semibold text-slate-800">
+                Resultados encontrados: {totalRegistros}
+              </h3>
+              <button
+                onClick={handleExportar}
+                className="flex items-center gap-2 px-3 py-1.5 border border-slate-200 rounded-lg bg-white hover:bg-slate-50 text-slate-600 text-sm font-medium transition-colors"
+                disabled={carregando}
+              >
+                {carregando ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" /> Exportando...
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" />
+                    Exportar CSV
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm text-slate-600">
+              <thead className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-700 uppercase tracking-wider text-xs">
+                <tr>
+                  <th className="px-6 py-4 w-[8%]">ID Pedido</th>
+                  <th className="px-6 py-4 w-[8%]">Data</th>
+                  <th className="px-6 py-4 w-[8%]">Local</th>
+                  <th className="px-6 py-4 w-[16%]">Cliente</th>
+                  <th className="px-6 py-4 w-[18%]">Cond. Pagto</th>
+                  <th className="px-6 py-4 w-[12%]">Vendedor</th>
+                  <th className="px-6 py-4 w-[10%] text-right">Valor (R$)</th>
+                  <th className="px-6 py-4 w-[10%] text-center">Ação</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {carregando && pendencias.length === 0 ? (
                   <tr>
-                    <th className="px-6 py-4">Data</th>
-                    <th className="px-6 py-4">ID Venda</th>
-                    <th className="px-6 py-4">Cliente</th>
-                    <th className="px-6 py-4">Descrição</th>
-                    <th className="px-6 py-4 text-right">Valor (R$)</th>
-                    <th className="px-6 py-4">Situação</th>
-                    <th className="px-6 py-4 text-center">Detalhes</th>
+                    <td
+                      colSpan={9}
+                      className="px-6 py-12 text-center text-slate-400"
+                    >
+                      <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" />
+                      Carregando página {paginaAtual}...
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {resultados.length > 0 ? (
-                    resultados.map((pendencia) => (
-                      <tr key={pendencia.id} className="hover:bg-slate-50 transition-colors group">
-                        <td className="px-6 py-3 font-medium text-slate-900">
-                          {pendencia.data}
-                        </td>
-                        <td className="px-6 py-3 font-mono text-xs text-slate-500 font-medium">
-                          {pendencia.id}
-                        </td>
-                        <td className="px-6 py-3 font-medium text-slate-900">
-                          {pendencia.cliente}
-                        </td>
-                        <td className="px-6 py-3 text-slate-500 truncate max-w-xs">
-                          {pendencia.descricao}
-                        </td>
-                        <td className="px-6 py-3 text-right font-medium text-slate-900">
-                          R$ {pendencia.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-6 py-3">
-                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${
-                            pendencia.status === 'Sem Nota'
-                              ? 'bg-red-50 text-red-700 border-red-100'
-                              : 'bg-amber-50 text-amber-700 border-amber-100'
-                          }`}>
-                            <FileWarning className="w-3 h-3 mr-1" />
-                            {pendencia.status}
-                          </span>
-                        </td>
-                        <td className="px-6 py-3 text-center">
-                          <button className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors">
-                            <ArrowRight className="w-4 h-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td colSpan={7} className="px-6 py-16 text-center">
-                        <div className="flex flex-col items-center justify-center text-slate-400">
-                          <div className="w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center mb-3">
-                             <AlertCircle className="w-6 h-6 text-slate-300" />
-                          </div>
-                          <p className="font-medium text-slate-600">Nenhuma pendência encontrada</p>
-                          <p className="text-sm mt-1">
-                            Não há registros de vendas sem nota entre <span className="font-mono text-slate-500">{dataInicio}</span> e <span className="font-mono text-slate-500">{dataFim}</span>.
-                          </p>
-                        </div>
+                ) : (
+                  pendencias.map((pedido) => (
+                    <tr
+                      key={pedido.id}
+                      className="hover:bg-slate-50 transition-colors"
+                    >
+                      <td className="px-6 py-3 font-mono text-xs text-slate-500">
+                        {pedido.id}
+                      </td>
+                      <td className="px-6 py-3">{pedido.data}</td>
+                      <td className="px-6 py-3 font-medium text-slate-800">
+                        {pedido.local || "-"}
+                      </td>
+                      <td className="px-6 py-3 font-medium text-slate-900 truncate max-w-xs">
+                        <span className="font-mono text-xs text-slate-500 block">
+                          {pedido.clienteCod || "-"}
+                        </span>
+                        {pedido.cliente}
+                      </td>
+                      <td className="px-6 py-3 font-medium text-slate-900 truncate max-w-xs">
+                        <span className="font-mono text-xs text-slate-500 block">
+                          {pedido.condicaoCod || "-"}
+                        </span>
+                        {pedido.condicaoDesc || "-"}
+                      </td>
+                      <td className="px-6 py-3 text-slate-700 font-medium truncate max-w-xs">
+                        {pedido.vendedor}
+                      </td>
+                      <td className="px-6 py-3 text-right font-medium">
+                        {pedido.valor.toLocaleString("pt-BR", {
+                          minimumFractionDigits: 2,
+                        })}
+                      </td>
+                      <td className="px-6 py-3 text-center">
+                        <button
+                          onClick={() => handleVerDetalhes(pedido)}
+                          className="text-xs font-semibold text-emerald-600 hover:text-emerald-800 hover:underline flex items-center justify-center gap-1 mx-auto"
+                        >
+                          <ClipboardList className="w-3.5 h-3.5" /> Detalhes
+                        </button>
                       </td>
                     </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-            
-            {resultados.length > 0 && (
-              <div className="bg-slate-50 px-6 py-4 border-t border-slate-200 flex flex-col sm:flex-row justify-end gap-6 text-xs font-medium text-slate-600">
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-red-500"></span>
-                  Sem Nota: {resultados.filter(r => r.status === 'Sem Nota').length}
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-                  Erro Emissão: {resultados.filter(r => r.status === 'Erro Emissão').length}
-                </div>
-                <div className="sm:pl-4 sm:border-l border-slate-200">
-                  Total Pendente: R$ {resultados.reduce((acc, atual) => acc + atual.valor, 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                </div>
+                  ))
+                )}
+                {!carregando && pendencias.length === 0 && !erro && buscou && (
+                  <tr>
+                    <td
+                      colSpan={9}
+                      className="px-6 py-8 text-center text-slate-400"
+                    >
+                      Nenhuma pendência encontrada no período selecionado na
+                      Filial {filial}.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          {totalRegistros > LIMITE_POR_PAGINA && (
+            <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-between items-center text-sm font-medium">
+              <span className="text-slate-600">
+                Página {paginaAtual} de {totalPaginas}
+              </span>
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => irParaPagina(paginaAtual - 1)}
+                  disabled={paginaAtual === 1 || carregando}
+                  className="p-2 border border-slate-300 rounded-lg hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4 text-slate-600" />
+                </button>
+                <span className="text-slate-700 font-bold px-3 py-1 bg-white rounded-lg border border-emerald-500">
+                  {paginaAtual}
+                </span>
+                <button
+                  onClick={() => irParaPagina(paginaAtual + 1)}
+                  disabled={paginaAtual === totalPaginas || carregando}
+                  className="p-2 border border-slate-300 rounded-lg hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  <ChevronRight className="w-4 h-4 text-slate-600" />
+                </button>
               </div>
-            )}
+            </div>
+          )}
+        </div>
+      )}
+      {modalAberto && (
+        <div
+          className="fixed inset-0 bg-slate-900 bg-opacity-75 z-50 flex items-center justify-center p-4"
+          onClick={() => setModalAberto(false)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-6 border-b border-slate-200 sticky top-0 bg-white z-10">
+              <h3 className="text-xl font-bold text-emerald-600">
+                Itens do Pedido:
+                <span className="font-mono text-slate-800">
+                  {pedidoSelecionado?.id}
+                </span>
+              </h3>
+              <p className="text-sm text-slate-500">
+                Cliente: {pedidoSelecionado?.cliente} | Data:
+                {pedidoSelecionado?.data} | Filial: {filial}
+              </p>
+            </div>
+            <div className="p-6">
+              {carregandoItens ? (
+                <div className="text-center py-12 text-slate-400">
+                  <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" />
+                  Carregando itens...
+                </div>
+              ) : itensPedido.length > 0 ? (
+                <table className="min-w-full divide-y divide-slate-200 text-sm">
+                  <thead className="bg-slate-50">
+                    <tr>
+                      <th className="px-4 py-2 text-left text-xs font-medium text-slate-500 uppercase">
+                        Código
+                      </th>
+                      <th className="px-4 py-2 text-left text-xs font-medium text-slate-500 uppercase w-1/2">
+                        Produto
+                      </th>
+                      <th className="px-4 py-2 text-right text-xs font-medium text-slate-500 uppercase">
+                        UM
+                      </th>
+                      <th className="px-4 py-2 text-right text-xs font-medium text-slate-500 uppercase">
+                        Qtd
+                      </th>
+                      <th className="px-4 py-2 text-right text-xs font-medium text-slate-500 uppercase">
+                        Total
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {itensPedido.map((item, index) => (
+                      <tr key={index}>
+                        <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                          {item.codpro}
+                        </td>
+                        <td className="px-4 py-3 font-medium text-slate-800">
+                          {item.produtoNome}
+                        </td>
+                        <td className="px-4 py-3 text-right text-slate-500">
+                          {item.um}
+                        </td>
+                        <td className="px-4 py-3 text-right font-medium">
+                          {item.quantidade.toLocaleString("pt-BR")}
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold text-emerald-700">
+                          R$
+                          {item.valorTotal.toLocaleString("pt-BR", {
+                            minimumFractionDigits: 2,
+                          })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <td
+                        colSpan={4}
+                        className="px-4 py-3 text-right font-bold text-slate-700 bg-slate-50 border-t"
+                      >
+                        Total Geral
+                      </td>
+                      <td className="px-4 py-3 text-right font-bold text-emerald-700 bg-slate-50 border-t">
+                        R$
+                        {itensPedido
+                          .reduce((acc, item) => acc + item.valorTotal, 0)
+                          .toLocaleString("pt-BR", {
+                            minimumFractionDigits: 2,
+                          })}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              ) : (
+                <div className="text-center py-12 text-slate-400">
+                  Nenhum item encontrado.
+                </div>
+              )}
+            </div>
+            <div className="p-4 border-t border-slate-200 flex justify-end">
+              <button
+                onClick={() => setModalAberto(false)}
+                className="px-4 py-2 bg-slate-200 text-slate-700 rounded-lg hover:bg-slate-300 font-medium transition-colors"
+              >
+                Fechar
+              </button>
+            </div>
           </div>
         </div>
       )}

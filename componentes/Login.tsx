@@ -1,29 +1,29 @@
-import React, { useState } from 'react';
-import { ShieldCheck, Lock, User, ArrowRight, Loader2 } from 'lucide-react';
+import React, { useState } from "react";
+import { ShieldCheck, Lock, User, ArrowRight, Loader2 } from "lucide-react";
 
 interface PropsLogin {
   aoLogar: () => void;
 }
 
 export const Login: React.FC<PropsLogin> = ({ aoLogar }) => {
-  const [usuario, setUsuario] = useState('');
-  const [senha, setSenha] = useState('');
+  const [usuario, setUsuario] = useState("");
+  const [senha, setSenha] = useState("");
   const [carregando, setCarregando] = useState(false);
-  const [erro, setErro] = useState('');
+  const [erro, setErro] = useState("");
 
   const manipularEnvio = (e: React.FormEvent) => {
     e.preventDefault();
-    setErro('');
+    setErro("");
     setCarregando(true);
 
     // Simular atraso de autenticação da API
     setTimeout(() => {
-      if (usuario === 'admin' && senha === 'admin') {
+      if (usuario === "admin" && senha === "admin") {
         setCarregando(false);
         aoLogar();
       } else {
         setCarregando(false);
-        setErro('Usuário ou senha inválidos. Tente admin/admin.');
+        setErro("Usuário ou senha inválidos. Tente admin/admin.");
       }
     }, 1000);
   };
@@ -36,8 +36,12 @@ export const Login: React.FC<PropsLogin> = ({ aoLogar }) => {
             <ShieldCheck className="w-8 h-8 text-white" />
           </div>
           <div className="flex flex-col">
-            <span className="text-2xl font-bold tracking-tight text-slate-900 leading-none">FiscalFF</span>
-            <span className="text-xs text-slate-500 font-medium tracking-wide">Portal Contábil Inteligente</span>
+            <span className="text-2xl font-bold tracking-tight text-slate-900 leading-none">
+              FiscalFF
+            </span>
+            <span className="text-xs text-slate-500 font-medium tracking-wide">
+              Portal Contábil Inteligente
+            </span>
           </div>
         </div>
         <h2 className="mt-2 text-center text-3xl font-bold tracking-tight text-slate-900">
@@ -52,7 +56,10 @@ export const Login: React.FC<PropsLogin> = ({ aoLogar }) => {
         <div className="bg-white py-8 px-4 shadow-xl shadow-slate-200/50 sm:rounded-2xl sm:px-10 border border-slate-100">
           <form className="space-y-6" onSubmit={manipularEnvio}>
             <div>
-              <label htmlFor="usuario" className="block text-sm font-medium text-slate-700">
+              <label
+                htmlFor="usuario"
+                className="block text-sm font-medium text-slate-700"
+              >
                 Usuário
               </label>
               <div className="mt-1 relative rounded-md shadow-sm">
@@ -68,13 +75,16 @@ export const Login: React.FC<PropsLogin> = ({ aoLogar }) => {
                   value={usuario}
                   onChange={(e) => setUsuario(e.target.value)}
                   className="block w-full pl-10 pr-3 py-2.5 border border-slate-300 rounded-lg leading-5 bg-slate-50 placeholder-slate-400 text-slate-900 focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 sm:text-sm transition-colors"
-                  placeholder="admin"
+                  placeholder="Login  "
                 />
               </div>
             </div>
 
             <div>
-              <label htmlFor="senha" className="block text-sm font-medium text-slate-700">
+              <label
+                htmlFor="senha"
+                className="block text-sm font-medium text-slate-700"
+              >
                 Senha
               </label>
               <div className="mt-1 relative rounded-md shadow-sm">
@@ -90,7 +100,7 @@ export const Login: React.FC<PropsLogin> = ({ aoLogar }) => {
                   value={senha}
                   onChange={(e) => setSenha(e.target.value)}
                   className="block w-full pl-10 pr-3 py-2.5 border border-slate-300 rounded-lg leading-5 bg-slate-50 placeholder-slate-400 text-slate-900 focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 sm:text-sm transition-colors"
-                  placeholder="admin"
+                  placeholder="Senha"
                 />
               </div>
             </div>
@@ -103,13 +113,19 @@ export const Login: React.FC<PropsLogin> = ({ aoLogar }) => {
                   type="checkbox"
                   className="h-4 w-4 text-emerald-600 focus:ring-emerald-500 border-slate-300 rounded"
                 />
-                <label htmlFor="lembrar" className="ml-2 block text-sm text-slate-900">
+                <label
+                  htmlFor="lembrar"
+                  className="ml-2 block text-sm text-slate-900"
+                >
                   Lembrar-me
                 </label>
               </div>
 
               <div className="text-sm">
-                <a href="#" className="font-medium text-emerald-600 hover:text-emerald-500">
+                <a
+                  href="#"
+                  className="font-medium text-emerald-600 hover:text-emerald-500"
+                >
                   Esqueceu a senha?
                 </a>
               </div>
@@ -144,7 +160,8 @@ export const Login: React.FC<PropsLogin> = ({ aoLogar }) => {
           </form>
         </div>
         <p className="mt-6 text-center text-xs text-slate-400">
-          &copy; {new Date().getFullYear()} FiscalFF Tecnologia. Todos os direitos reservados.
+          &copy; {new Date().getFullYear()} FiscalFF Tecnologia. Todos os
+          direitos reservados.
         </p>
       </div>
     </div>
